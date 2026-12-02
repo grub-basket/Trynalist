@@ -12,7 +12,7 @@ import { exportDocZip } from "./export";
 import { announce, collectDue, dueForNotice, inQuietHours } from "./reminders";
 import { isOverdue } from "./dates";
 import { importVaultFile, parseImport, writeImport } from "./import";
-import { importEntireAccount, resumeImport, findResumable, updateExistingImport, readFailures, listAccountDocuments, testToken } from "./dynalist-api";
+import { importEntireAccount, resumeImport, findResumable, abandonImport, updateExistingImport, readFailures, listAccountDocuments, testToken } from "./dynalist-api";
 import type { ImportOptions } from "./dynalist-api";
 import { openImportDiff } from "./import-diff";
 import { openLinkAudit } from "./link-audit";
@@ -2086,17 +2086,32 @@ export default class TrynalistPlugin extends Plugin {
 
 	/** On startup, offer to continue any import a crash left unfinished. */
 	async checkForResumableImport(): Promise<void> {
-		const root = this.app.vault.getFolderByPath(this.settings.rootFolder.replace(/\/+$/, ""));
+		const rootPath = this.settings.rootFolder.replace(/\/+$/, "");
+		const root = this.app.vault.getFolderByPath(rootPath);
 		if (!root) return;
 		for (const child of root.children) {
 			if (!(child instanceof TFolder)) continue;
-			const info = await findResumable(this.app, this.settings.rootFolder, child.name);
+			const info = await findResumable(this.app, rootPath, child.name);
 			if (!info) continue;
 			new ConfirmModal(this.app, {
 				title: "Resume Dynalist import?",
-				body: `An import of "${info.runFolder}" was interrupted at ${info.done}/${info.total} documents. Continue where it left off?`,
+				body: `An import of "${info.runFolder}" was interrupted at ${info.done}/${info.total} documents. Continue where it left off? Choose "Don't resume" to stop being asked; the documents imported so far stay where they are.`,
 				cta: "Resume",
 				onConfirm: () => void this.resumeDynalistImport(info.runFolder),
+				alt: {
+					label: "Don't resume",
+					onClick: async () => {
+						try {
+							await abandonImport(this.app, rootPath, info.runFolder);
+						} catch (e) {
+							console.error("Trynalist: couldn't mark the import as not to resume", e);
+							new Notice("Trynalist: couldn't save that choice, so you may be asked again next time.", 8000);
+							return;
+						}
+						new Notice(`Trynalist: won't offer to resume "${info.runFolder}" again.`, 6000);
+						await this.checkForResumableImport();   // the next one, if any
+					},
+				},
 			}).open();
 			return;                                    // one at a time
 		}

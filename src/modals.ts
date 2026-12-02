@@ -201,6 +201,9 @@ export class ConfirmModal extends TrynalistModal {
 			 *  when a caller is awaiting a yes/no rather than firing and
 			 *  forgetting, or the promise never settles. */
 			onCancel?: () => void;
+			/** A third answer between Cancel and the main button (e.g. "Don't
+			 *  resume"). Counts as an answer, so onCancel isn't called. */
+			alt?: { label: string; onClick: () => void | Promise<void> };
 		},
 	) {
 		super(app);
@@ -214,6 +217,15 @@ export class ConfirmModal extends TrynalistModal {
 		new Setting(this.contentEl)
 			.setClass("trynalist-modal-buttons")
 			.addButton((b) => b.setButtonText("Cancel").onClick(() => this.close()))
+			.then((row) => {
+				const alt = this.opts.alt;
+				if (!alt) return;
+				row.addButton((b) => b.setButtonText(alt.label).onClick(async () => {
+					this.confirmed = true;
+					this.close();
+					await alt.onClick();
+				}));
+			})
 			.addButton((b) => {
 				b.setButtonText(this.opts.cta).onClick(async () => {
 					this.confirmed = true;

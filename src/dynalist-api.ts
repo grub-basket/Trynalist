@@ -250,6 +250,9 @@ interface ImportProgressFile {
 	 *  documents the first had just finished (L26). */
 	device?: string;
 	heartbeat?: string;
+	/** When the person chose "Don't resume" for this run. Startup stops
+	 *  offering it; the documents it already wrote stay where they are. */
+	abandoned?: string;
 }
 
 /** This device's id: Obsidian's per-vault local storage, which does not sync
@@ -323,6 +326,8 @@ export async function findResumable(app: App, rootFolder: string, runFolder: str
 	// (L27).
 	if (plan.runFolder !== runFolder) return null;
 	const progress = await loadJson<ImportProgressFile>(app, `${runRoot}/${PROGRESS_FILE}`);
+	// The person said not to resume it: never ask again.
+	if (typeof progress?.abandoned === "string") return null;
 	// Still being written by another device: not ours to resume (L26).
 	if (progress?.device && progress.device !== deviceId(app) && progress.heartbeat
 		&& Date.now() - Date.parse(progress.heartbeat) < HEARTBEAT_FRESH_MS) return null;
@@ -333,6 +338,17 @@ export async function findResumable(app: App, rootFolder: string, runFolder: str
 	if (!total) return null;
 	if (done >= total) return null;                 // finished; nothing to resume
 	return { runFolder, runRoot, done, total };
+}
+
+/** Mark an interrupted import as one the person doesn't want to resume, so
+ *  startup stops offering it. Writes only the run's own progress file; the
+ *  documents imported so far, the plan and the saved copies are left alone.
+ *  The flag syncs with the folder, so other devices stop asking too. */
+export async function abandonImport(app: App, rootFolder: string, runFolder: string): Promise<void> {
+	const path = `${rootFolder}/${runFolder}/${PROGRESS_FILE}`;
+	const loaded = await loadJson<Partial<ImportProgressFile>>(app, path);
+	const base = loaded && typeof loaded === "object" && !Array.isArray(loaded) ? loaded : { version: 1, done: [] };
+	await writeVaultJson(app, path, { ...base, abandoned: new Date().toISOString() });
 }
 
 /** Import the ENTIRE Dynalist account: list files, recreate the folder tree, and
@@ -429,6 +445,17 @@ function trustedPlan(raw: ImportPlan, rootFolder: string, runFolder: string): Im
 	};
 }
 
+/** A document read saved under a run's _source, or null when it is missing or
+ *  not a complete read. A crash while that file was being written can leave it
+ *  truncated (unparseable → null) or valid-but-partial (`{}`); either way the
+ *  caller downloads the document again. */
+async function loadSavedRead(app: App, path: string): Promise<DlDocReadResponse | null> {
+	const r = await loadJson<DlDocReadResponse>(app, path);
+	if (!r || typeof r !== "object" || typeof r._code !== "string" || r._code.toUpperCase() !== "OK") return null;
+	if (!Array.isArray(r.nodes) || !r.nodes.every((n) => n && typeof n === "object")) return null;
+	return r;
+}
+
 async function loadJson<T>(app: App, path: string): Promise<T | null> {
 	const f = app.vault.getAbstractFileByPath(path);
 	if (!(f instanceof TFile)) return null;
@@ -481,8 +508,15 @@ async function runImport(
 			await app.fileManager.trashFile(partial.folder);
 			progress.warnings.push(`${doc.title}: a partly written copy from the interrupted run was moved to the Obsidian trash and the document was imported again.`);
 		}
-		const read = await readWithRetry(token, doc.id, timeoutMs);
-		if (plan.keepSource) await writeVaultJson(app, `${sourceDir}/${doc.id}.json`, read);
+		// A resume may find this document's raw read already saved under this
+		// run's _source (the crash came after the read, during the write). Reuse
+		// it instead of asking Dynalist again: the download is the slow, rate-
+		// limited part, and the saved copy is the same snapshot this run took.
+		// A fresh run's folder is new, so this only ever hits on a resume.
+		const sourcePath = `${sourceDir}/${doc.id}.json`;
+		const saved = plan.keepSource ? await loadSavedRead(app, sourcePath) : null;
+		const read = saved ?? await readWithRetry(token, doc.id, timeoutMs);
+		if (!saved && plan.keepSource) await writeVaultJson(app, sourcePath, read);
 		const result = convertDynalistNodes(read.nodes ?? [], doc.title || read.title || "Untitled");
 		const target = doc.folder.length ? `${runRoot}/${doc.folder.join("/")}` : runRoot;
 		const label = permissionLabel(doc.permission);
@@ -507,6 +541,7 @@ async function runImport(
 		progress.documents++;
 		progress.items += items;
 		for (const w of result.warnings) progress.warnings.push(`${doc.title}: ${w}`);
+		if (saved) progress.warnings.push(`${doc.title}: rebuilt from the copy saved before the interruption, without downloading it again.`);
 	};
 
 	const markDone = async (doc: PlannedDoc): Promise<void> => {
