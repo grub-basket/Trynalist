@@ -1035,6 +1035,23 @@ export class DocIndex {
 		this.lastWriteAt = Date.now();
 		try { return await write; } finally { this.inflight--; this.lastWriteAt = Date.now(); }
 	}
+	/** A write is under way or about to start (a body save waits its turn, and
+	 *  may read the name format before it writes). */
+	get saving(): boolean {
+		return this.inflight > 0 || this.writeChains.size > 0 || this.materializing.size > 0;
+	}
+	/** Resolves once nothing is being saved, or after `maxMs`: a write that
+	 *  never ends must not keep the app open. */
+	async settled(maxMs = 10_000): Promise<void> {
+		const until = Date.now() + maxMs;
+		while (this.saving && Date.now() < until) await new Promise((r) => window.setTimeout(r, 20));
+	}
+	/** Blank rows that live only in memory (see persistPhantoms). */
+	hasPhantoms(): boolean {
+		for (const n of this.nodes.values()) if (!n.file) return true;
+		return false;
+	}
+
 	/** No write in flight and none in the last `ms`. */
 	isQuiet(ms = 1200): boolean {
 		return this.inflight === 0 && Date.now() - this.lastWriteAt > ms;

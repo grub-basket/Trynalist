@@ -258,6 +258,11 @@ export class ItemHistory {
 		}
 	}
 
+	/** Something is waiting to be written, settled or not, or being written. */
+	get unsaved(): boolean {
+		return this.pending.size > 0 || this.structPending.size > 0 || this.flushing !== null;
+	}
+
 	/** Write everything pending. Safe to call any time; overlapping calls
 	 *  share one run. `force` also writes structure changes that have not
 	 *  settled yet (quit, unload, a phone going to the background). */

@@ -317,7 +317,7 @@ export class MindMap {
 		if (node?.checked) box.addClass("is-checked");
 		if (node?.heading) box.addClass(`is-h${node.heading}`);
 		if (node?.color) box.addClass(`tl-color-${node.color}`);
-		box.setCssStyles({ left: `${placed.x}px`, top: "0px", width: `${placed.width}px` });
+		box.setCssStyles({ left: `${placed.x}px`, width: `${placed.width}px` });
 		// Labels showed raw markup — `**bold**`, `==highlight==` — because the
 		// node text went in verbatim. The map is a map, so strip the markup
 		// rather than rendering it: styled text inside a 190px box is noise.

@@ -111,6 +111,11 @@ interface NavState {
 	searchMode: SearchMode;
 }
 
+/** Marks the spot stripMatches takes out. Built from its char code, not written as
+ *  a control character in source or regex, so no-control-regex has nothing to flag. */
+const NUL = String.fromCharCode(0);
+const NUL_RE = new RegExp(NUL, "g");
+
 export class TrynalistDocView extends FileView {
 	allowNoFile = false;
 	private index: DocIndex | null = null;
@@ -581,8 +586,11 @@ export class TrynalistDocView extends FileView {
 	async onUnloadFile(): Promise<void> {
 		if (this.foreignTimer !== null) { window.clearTimeout(this.foreignTimer); this.foreignTimer = null; }
 		this.foreignPaths.clear();
-		await this.flushPendingSaves();
-		await this.index?.persistPhantoms();
+		const index = this.index;
+		const saved = this.flushPendingSaves().then(() => index?.persistPhantoms());
+		// Quitting looks for unsaved work in open tabs, and this one is going.
+		this.plugin.trackClosingSave(Promise.all([this.mirrorSave, saved]).then(() => index?.settled()));
+		await saved;
 		this.hideTooltip();
 		this.lazyObserver?.disconnect();
 		this.lazyObserver = null;
@@ -836,6 +844,24 @@ export class TrynalistDocView extends FileView {
 
 	/** Public door for the plugin's quit / background flush (M37). */
 	async flushEdits(): Promise<void> { await this.flushPendingSaves(); }
+	/** Quit only: ends the edit open in a mirrored row and saves it. Not when
+	 *  the app is merely hidden: another window may still be typed in. */
+	async finishMirrorEdits(): Promise<void> {
+		this.finishMirrorEdit?.();
+		await this.mirrorSave;
+	}
+	/** Quit only, after the flushes: the writes that were already under way. */
+	async writesDone(): Promise<void> { await this.index?.settled(); }
+	/** Whether quitting now has anything of this document's to save or wait for. */
+	hasUnsaved(): boolean {
+		return this.saveTimers.size > 0 || this.dirtyNotes.size > 0
+			|| this.finishMirrorEdit !== null || this.mirrorSave !== null
+			|| !!this.index?.saving || !!this.index?.hasPhantoms();
+	}
+	/** Ends the edit open in a mirrored row, saving it; null when none is. */
+	private finishMirrorEdit: (() => void) | null = null;
+	/** The save of a mirrored row's edit, while it runs. */
+	private mirrorSave: Promise<void> | null = null;
 	/** Write this document's memory-only blank rows (see flushOpenDocs). */
 	async persistBlankRows(): Promise<void> { await this.index?.persistPhantoms(); }
 
@@ -2491,11 +2517,21 @@ export class TrynalistDocView extends FileView {
 			if (original === null) return;
 			const before = original;
 			original = null;
+			if (this.finishMirrorEdit === saveEdit) this.finishMirrorEdit = null;
 			const next = rowDomToRaw(el.innerText).replace(/\s+$/, "");
 			el.contentEditable = "false";
 			el.empty();
 			this.renderRowText(el, save ? next : before, n.id, true);
-			if (save && next !== before) void this.editMirrored(index, n.id, next);
+			if (!save || next === before) return;
+			const run = Promise.all([this.mirrorSave, this.editMirrored(index, n.id, next)])
+				.then(() => { if (this.mirrorSave === run) this.mirrorSave = null; });
+			this.mirrorSave = run;
+		};
+		const saveEdit = (): void => {
+			if (el.isConnected) { finish(true); return; }
+			// Redrawn away without a blur: its text may be older than the item's by now.
+			original = null;
+			if (this.finishMirrorEdit === saveEdit) this.finishMirrorEdit = null;
 		};
 		el.addEventListener("mousedown", (e) => {
 			if (original !== null || e.button !== 0) return;
@@ -2503,6 +2539,7 @@ export class TrynalistDocView extends FileView {
 			if ((e.target as HTMLElement).closest("a, .trynalist-chip, img")) return;
 			e.preventDefault();
 			original = index.nodes.get(n.id)?.text ?? n.text;
+			this.finishMirrorEdit = saveEdit;
 			el.contentEditable = "true";
 			el.setText(original);
 			el.focus();
@@ -6851,11 +6888,6 @@ export class TrynalistDocView extends FileView {
 				await this.flushPendingSaves();
 				this.pushUndo();
 				const src = iso ? toSource(iso, hasTime, recurrence) : "";
-				// Sentinel built from its char code, not written as a literal control
-				// character in source or regex, so no-control-regex has nothing to flag;
-				// behaviour (a one-off marker swapped out by stripMatches) is unchanged.
-				const NUL = String.fromCharCode(0);
-				const NUL_RE = new RegExp(NUL, "g");
 				const swap = (body: string, old: string): string => src
 					? body.replace(old, src)
 					: stripMatches(body.replace(old, NUL), NUL_RE).trim();
@@ -6886,11 +6918,15 @@ export class TrynalistDocView extends FileView {
 		// Obsidian's markdown renderer and have no chips), so only the text is
 		// rewritten. A tag must match as a whole token, the way the renderer
 		// found it — a raw substring cut "#work" out of "#workshop" and URLs.
+		// The space before a tag is matched and put back: iOS before 16.4 can't
+		// parse a lookbehind, and without it "Call #work#urgent" would become
+		// "Call#urgent", which is no tag.
 		const esc = raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		const re = /^[#@]/.test(raw)
-			? new RegExp(`(?:^|(?<=\\s))${esc}(?![\\w/-])`, "g")
-			: new RegExp(esc, "g");
-		await idx.setBody(node.id, stripMatches(node.text, re).trim(), node.note);
+			? new RegExp(`(^|\\s)${esc}(?![\\w/-])`, "g")
+			: new RegExp(`()${esc}`, "g");
+		const marked = node.text.replace(re, `$1${NUL}`);
+		await idx.setBody(node.id, stripMatches(marked, NUL_RE).trim(), node.note);
 		this.render();
 		new Notice(`Trynalist: removed ${raw.startsWith("!") ? "the date" : raw}.`);
 	}

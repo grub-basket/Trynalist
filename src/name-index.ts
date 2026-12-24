@@ -31,6 +31,8 @@ let appRef: App | null = null;
 let queue: Op[] = [];
 let timer: number | null = null;
 let writing: Promise<void> = Promise.resolve();
+/** Writes (and rebuilds) not finished yet. */
+let openWrites = 0;
 const FLUSH_MS = 2000;
 /** A row is recorded when its name is chosen, which can be just before the
  *  file or folder is created. Rows whose path doesn't exist yet are tried
@@ -129,15 +131,22 @@ function isIndexFile(path: string): boolean {
 export function flushNameIndex(): Promise<void> {
 	if (timer !== null) { window.clearTimeout(timer); timer = null; }
 	const app = appRef;
+	openWrites++;
 	writing = writing.then(() => (app ? writeQueued(app) : undefined))
-		.catch((e) => console.error("Trynalist: shortened-names index not written", e));
+		.catch((e) => console.error("Trynalist: shortened-names index not written", e))
+		.then(() => { openWrites--; });
 	return writing;
 }
 
+/** Changes are queued, or being written. */
+export function nameIndexUnsaved(): boolean { return queue.length > 0 || openWrites > 0; }
+
 /** Run `fn` with no index write in flight, and none starting until it ends. */
 export function runNameIndexExclusive<T>(fn: () => Promise<T>): Promise<T> {
+	openWrites++;
 	const run = writing.then(fn);
-	writing = run.then(() => undefined, () => undefined);
+	const done = (): void => { openWrites--; };
+	writing = run.then(done, done);
 	return run;
 }
 
@@ -340,8 +349,9 @@ export function parseNameIndex(raw: string): Map<string, string> {
 	for (const line of raw.replace(/\r\n?/g, "\n").split("\n")) {
 		if (!line.startsWith("| ") || !line.trimEnd().endsWith("|")) continue;
 		const body = line.trimEnd().slice(2, -1);
-		// Split on the one unescaped " | " between the two cells.
-		const parts = body.split(/(?<!\\) \| /);
+		// Only the " | " between the two cells: cell() writes a pipe inside one as
+		// "\|". (No lookbehind: iOS before 16.4 can't parse one.)
+		const parts = body.split(" | ");
 		if (parts.length !== 2) continue;
 		const path = uncell(parts[0]);
 		const full = uncell(parts[1]);

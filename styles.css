@@ -883,6 +883,7 @@ body:not(.is-mobile) .trynalist-group-row:hover .trynalist-row-action { visibili
 }
 .trynalist-mindmap-node {
 	position: absolute;
+	top: 0; /* until it has been measured (mindmap.ts) */
 	box-sizing: border-box;
 	padding: 6px 10px;
 	border: 1px solid var(--background-modifier-border);

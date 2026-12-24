@@ -40,7 +40,7 @@ import { TFolder } from "obsidian";
 import { FuzzySuggestModal } from "obsidian";
 import type { DueItem, ReminderState } from "./reminders";
 import type { ClipNode } from "./types";
-import { closeNameIndex, flushNameIndex, noteDeleted, noteRenamed, setNameIndexHost } from "./name-index";
+import { closeNameIndex, flushNameIndex, nameIndexUnsaved, noteDeleted, noteRenamed, setNameIndexHost } from "./name-index";
 import { rebuildNameIndex } from "./name-index-rebuild";
 import type { Bookmark, Density, DocManifest, DocRef, DocViewMode, NoteDisplay, TextDirection, TrynalistSettings } from "./types";
 import { DEFAULT_SETTINGS, DOC_EXTENSION, DOC_VIEW_TYPE, MAX_HEADING, PANEL_VIEW_TYPE, isReservedFolderName } from "./types";
@@ -166,11 +166,22 @@ export default class TrynalistPlugin extends Plugin {
 		// away: Obsidian waits for tasks added to "quit", and a phone may kill a
 		// backgrounded app without another event (M37).
 		// Item history's pending minute goes after them, so it records the save.
-		this.registerEvent(this.app.workspace.on("quit", (tasks) => tasks.add(async () => {
-			await this.flushOpenDocs(true);
-			await this.itemHistory?.flush(true);
-			await flushNameIndex();
-		})));
+		// Only when something is unsaved: Obsidian shows "Saving..." for any
+		// task, even one with nothing to do.
+		this.registerEvent(this.app.workspace.on("quit", (tasks) => {
+			if (!this.hasUnsaved()) return;
+			tasks.add(async () => {
+				const views = this.docViews();
+				// A write that never ends must not keep the app open.
+				const atMost10s = (work: Promise<unknown>[]): Promise<unknown> =>
+					Promise.race([Promise.all(work), new Promise((r) => window.setTimeout(r, 10_000))]);
+				await atMost10s(views.map((v) => v.finishMirrorEdits()));
+				await this.flushOpenDocs(true);
+				await atMost10s([...views.map((v) => v.writesDone()), ...this.closingSaves]);
+				await this.itemHistory?.flush(true);
+				await flushNameIndex();
+			});
+		}));
 		this.registerDomEvent(document, "visibilitychange", () => {
 			if (document.visibilityState === "hidden") {
 				// On a phone the app may be killed next: write unsettled moves too.
@@ -2486,6 +2497,25 @@ export default class TrynalistPlugin extends Plugin {
 				if (andBlankRows) await v.persistBlankRows();
 			} catch (e) { console.error("Trynalist: could not save pending edits", e); }
 		}
+	}
+
+	/** Whether quitting now would lose or cut off a save: exactly what the
+	 *  quit task writes, plus writes already under way. */
+	private hasUnsaved(): boolean {
+		return !!this.itemHistory?.unsaved || nameIndexUnsaved() || this.closingSaves.size > 0
+			|| this.docViews().some((v) => v.hasUnsaved());
+	}
+	private docViews(): TrynalistDocView[] {
+		return this.app.workspace.getLeavesOfType(DOC_VIEW_TYPE)
+			.map((l) => l.view).filter((v): v is TrynalistDocView => v instanceof TrynalistDocView);
+	}
+	/** Saves of documents whose tab is closing or closed, while they run. */
+	private closingSaves = new Set<Promise<void>>();
+	trackClosingSave(save: Promise<void>): void {
+		const run: Promise<void> = save
+			.catch((e) => console.error("Trynalist: could not save a closing document", e))
+			.then(() => { this.closingSaves.delete(run); });
+		this.closingSaves.add(run);
 	}
 
 	onunload(): void {
