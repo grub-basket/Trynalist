@@ -14,6 +14,8 @@ Markdown note in your vault, so nothing is locked inside the plugin.
 2. Search for **Trynalist** and choose **Install**.
 3. Enable **Trynalist** in Community plugins.
 
+You can also install it from the [Trynalist store page](https://community.obsidian.md/plugins/trynalist).
+
 ### Beta builds with BRAT
 
 To try releases before they reach the community store:
